@@ -9,7 +9,7 @@ import os
 
 from dotenv import load_dotenv
 
-from agent.graph import build_graph
+from agent.graph import build_graph, DiagnosisParseError
 import agent.graph as graph_mod
 from agent.models import SimulatedModel
 from agent.tools import TargetUnreachableError
@@ -58,6 +58,9 @@ def main():
     except TargetUnreachableError as exc:
         print(f"\n🛑 {exc}\n")
         raise SystemExit(2)
+    except DiagnosisParseError as exc:
+        print(f"\n🛑 {exc}\n")
+        raise SystemExit(3)
 
     print("\n" + "=" * 60)
     if final_state and final_state.get("passed") and not final_state.get("status"):

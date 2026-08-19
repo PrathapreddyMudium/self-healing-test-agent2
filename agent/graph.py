@@ -10,6 +10,7 @@ snapshot_dom -> diagnose_and_fix -> apply_patch -> verify_fix
                                         (fail, attempts >= max) --> give_up
 """
 import json
+import re
 from pathlib import Path
 from typing import TypedDict
 
@@ -71,6 +72,68 @@ def node_snapshot_dom(state: HealState) -> HealState:
     return {**state, "dom_elements": [e.as_prompt_line() for e in elements]}
 
 
+class DiagnosisParseError(RuntimeError):
+    """The model's diagnosis was not parseable as JSON, even after repair."""
+
+
+def _strip_fences(text: str) -> str:
+    """Remove ```json ... ``` wrappers without mangling backticks inside the
+    payload (the old text.strip('`') did exactly that)."""
+    text = text.strip()
+    if not text.startswith("```"):
+        return text
+    lines = text.splitlines()
+    lines = lines[1:]  # drop the opening ``` / ```json line
+    if lines and lines[-1].strip().startswith("```"):
+        lines = lines[:-1]
+    return "\n".join(lines).strip()
+
+
+_SQ_VALUE = re.compile(r"(?<=:)(\s*)'((?:[^'\\]|\\.)*)'(\s*)(?=[,}\]\n])")
+_SQ_KEY = re.compile(r"([{,]\s*)'((?:[^'\\]|\\.)*)'(\s*:)")
+_TRAILING_COMMA = re.compile(r",(\s*[}\]])")
+
+
+def _repair_json(blob: str) -> str:
+    """Repair the JSON deviations LLMs actually produce here.
+
+    The dominant one: when a value contains double quotes (selectors almost
+    always do, e.g. [data-testid="submit-order"]) the model switches to
+    Python-style single quotes to avoid escaping, which is not valid JSON.
+    Re-encode those values properly instead of failing the whole run.
+    """
+    def _value(match: re.Match) -> str:
+        inner = match.group(2).replace("\\'", "'")
+        return f"{match.group(1)}{json.dumps(inner)}{match.group(3)}"
+
+    def _key(match: re.Match) -> str:
+        inner = match.group(2).replace("\\'", "'")
+        return f"{match.group(1)}{json.dumps(inner)}{match.group(3)}"
+
+    blob = _SQ_KEY.sub(_key, blob)
+    blob = _SQ_VALUE.sub(_value, blob)
+    return _TRAILING_COMMA.sub(r"\1", blob)
+
+
+def parse_diagnosis(raw: str) -> dict:
+    text = _strip_fences(str(raw))
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end == -1:
+        raise DiagnosisParseError(f"model returned no JSON object. Raw output:\n{raw}")
+    blob = text[start:end + 1]
+
+    try:
+        return json.loads(blob)
+    except json.JSONDecodeError:
+        pass
+    try:
+        return json.loads(_repair_json(blob))
+    except json.JSONDecodeError as exc:
+        raise DiagnosisParseError(
+            f"could not parse the model's diagnosis as JSON ({exc}). Raw output:\n{raw}"
+        ) from exc
+
+
 def node_diagnose_and_fix(state: HealState) -> HealState:
     test_source = Path(state["test_path"]).read_text()
     prompt = DIAGNOSIS_PROMPT
@@ -89,12 +152,7 @@ def node_diagnose_and_fix(state: HealState) -> HealState:
     )
     response = model.invoke([("system", prompt), ("human", human)])
 
-    text = str(response.content).strip()
-    if text.startswith("```"):
-        text = text.strip("`")
-        text = text[4:] if text.lower().startswith("json") else text
-    start, end = text.find("{"), text.rfind("}")
-    parsed = json.loads(text[start:end + 1])
+    parsed = parse_diagnosis(response.content)
 
     return {
         **state,
@@ -108,7 +166,7 @@ def node_diagnose_and_fix(state: HealState) -> HealState:
 
 def node_apply_patch(state: HealState) -> HealState:
     attempt = state.get("attempt", 0) + 1
-    branch_name = state.get("branch_name") or f"agent/fix-{Path(state['test_path']).stem}"
+    branch_name = state.get("branch_name") or f"agent/fix2-{Path(state['test_path']).stem}"
 
     if attempt == 1:
         try:

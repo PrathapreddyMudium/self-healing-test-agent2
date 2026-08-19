@@ -33,6 +33,17 @@ Return ONLY valid JSON, no markdown fences, no commentary, in this exact shape:
   "new_str": "the replacement snippet",
   "confidence": "high" | "medium" | "low"
 }
+
+JSON string rules — these matter, the output is machine-parsed:
+- Every string MUST be wrapped in double quotes. Never use single quotes to \
+quote a value, even when the value itself contains double quotes.
+- If a value contains a double quote, escape it as \\". Selectors very often \
+contain double quotes, so this is the common case. For example, to propose \
+replacing the selector [data-testid="submit-orde"] with [data-testid="submit-order"], \
+emit exactly:
+  "old_str": "[data-testid=\\"submit-orde\\"]",
+  "new_str": "[data-testid=\\"submit-order\\"]"
+- Do not add trailing commas.
 """
 
 RETRY_SUFFIX = """
